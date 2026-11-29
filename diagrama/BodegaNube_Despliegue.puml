@@ -1,0 +1,56 @@
+@startuml BodegaNube_Despliegue
+!theme plain
+skinparam backgroundColor transparent
+skinparam defaultTextAlignment center
+skinparam roundCorner 10
+
+actor "Desarrollador" as dev
+actor "Canal Externo\n(Shopify)" as canal
+node "GitHub Actions" as gha
+cloud "GHCR\nghcr.io" as ghcr
+
+cloud "AWS (us-east-1)" {
+  cloud "API Gateway HTTP\nPOST /webhook/ventas" as apigw
+  queue "SQS\navisos-venta" as sqs
+  queue "SQS DLQ" as dlq
+  node "AWS Lambda\njava21 (fuera de VPC)" as lambda
+
+  node "EC2 t3.medium\nbodeganube-swarm-manager\nIP elástica 54.156.147.2" as ec2 {
+    node "Docker Swarm\nstack bodeganube-ordenes" as swarm_ord {
+      component "ms-ordenes\n:8082 (2 réplicas)" as s_ord
+      database "PostgreSQL\nms_ordenes" as s_ord_db
+    }
+    node "Docker Swarm\nstack bodeganube" as swarm_pick {
+      component "ms-picking\n:8084 (2 réplicas)" as s_pick
+      database "MongoDB\n:27017" as s_mongo
+    }
+    node "Docker Compose\n~/bodeganube-servicios" as compose {
+      component "ms-inventario\n:8083" as c_inv
+      database "PostgreSQL\ninventario_db" as c_inv_db
+    }
+  }
+}
+
+dev --> gha : git push
+gha --> ghcr : publica imagen\n(1.0.0-<sha>)
+gha --> ec2 : SSH + docker stack deploy
+
+canal --> apigw : webhook
+apigw --> sqs : integración directa
+sqs --> lambda : trigger
+lambda ..> dlq : fallos técnicos
+lambda --> c_inv : HTTP :8083 (IP pública)
+lambda --> s_ord : HTTP :8082 (IP pública)
+lambda --> s_pick : HTTP :8084 (IP pública)
+
+s_ord --> s_ord_db
+s_pick --> s_mongo
+c_inv --> c_inv_db
+
+note bottom of ec2
+  Pendiente: VPC dedicada, subredes privadas,
+  RDS en lugar de PostgreSQL en contenedor,
+  y ms-auth desplegado.
+end note
+
+@enduml

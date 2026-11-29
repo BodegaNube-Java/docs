@@ -1,0 +1,49 @@
+@startuml BodegaNube_Secuencia_Webhook
+!theme plain
+skinparam backgroundColor transparent
+skinparam sequenceMessageAlign center
+
+participant "Shopify" as shop
+participant "API Gateway" as gw
+participant "SQS\navisos-venta" as sqs
+participant "Lambda" as lam
+participant "ms-inventario" as inv
+participant "ms-ordenes" as ord
+participant "ms-picking" as pick
+participant "DLQ" as dlq
+
+shop -> gw : POST /webhook/ventas (aviso)
+gw -> sqs : SendMessage
+gw --> shop : respuesta de SQS
+
+sqs -> lam : entrega el mensaje (lote)
+lam -> inv : POST /api/v1/inventario/reservar
+alt 200 reservado
+  inv --> lam : 200
+  lam -> ord : POST /api/v1/ordenes
+  alt 201 creada o 200 ya existe
+    ord --> lam : orden
+    lam -> pick : POST /api/v1/picking/ordenes
+    alt 200/201 o 409 ya existe
+      pick --> lam : OK
+      lam -> sqs : confirma mensaje
+    else error técnico
+      pick --> lam : 5xx / timeout
+      lam -> sqs : reporta fallo (sin compensar)
+    end
+  else error técnico
+    ord --> lam : 5xx / timeout
+    lam -> inv : DELETE /api/v1/inventario/reservas/{ordenId}
+    lam -> sqs : reporta fallo
+  end
+else 409 sin stock
+  inv --> lam : 409
+  lam -> sqs : confirma mensaje (no reintenta)
+end
+
+note over sqs,dlq
+  Tras 3 recepciones fallidas por fallo técnico,
+  SQS mueve el mensaje a la DLQ.
+end note
+
+@enduml
